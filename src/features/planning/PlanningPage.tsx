@@ -38,6 +38,7 @@ export function PlanningPage() {
     setTaskForm({ draft: createTaskDraft(categoryOptions[0].id) })
   }
   function openTask(task: Task) { setTaskForm({ draft: draftFromTask(task), id: task.id }) }
+  const taskFormCategories = taskForm ? categoryOptions.concat(categories.filter((category) => category.id === taskForm.draft.categoryId && category.isArchived)) : categoryOptions
   async function saveTaskFromForm(draft: TaskDraft) { await saveTask(db, draft, taskForm?.id); setTaskForm(null); setFeedback('Task saved.') }
   async function confirmTaskDelete() { if (!deleteConfirmation) return; await deleteTask(db, deleteConfirmation.id); setDeleteConfirmation(null); setFeedback('Task deleted.') }
 
@@ -61,11 +62,11 @@ export function PlanningPage() {
     {view === 'daily' && <DailyView date={date} settings={settings} tasks={tasks} occurrences={occurrences} routines={activeRoutines} categories={categories} actions={actions} onChangeDate={setDate} />}
     {view === 'weekly' && <WeeklyView date={date} settings={settings} tasks={tasks} occurrences={occurrences} routines={activeRoutines} actions={actions} onChangeDate={setDate} />}
     {view === 'calendar' && <CalendarView date={date} settings={settings} tasks={tasks} occurrences={occurrences} onChangeDate={setDate} onOpenDate={(target) => { setDate(target); setView('daily') }} />}
-    {view === 'list' && <TaskListView tasks={tasks} categories={categories} actions={actions} />}
-    {view === 'inbox' && <InboxView tasks={tasks} categories={categories} actions={actions} />}
+    {view === 'list' && <TaskListView tasks={tasks} categories={categories} settings={settings} actions={actions} />}
+    {view === 'inbox' && <InboxView tasks={tasks} categories={categories} settings={settings} actions={actions} />}
     {view === 'routines' && <RoutineManagement routines={routines} categories={categories} onSave={saveRoutineHandler} onToggle={toggleRoutine} onDelete={deleteRoutineHandler} />}
     {view === 'categories' && <CategoryManagement categories={categories} onSave={saveCategory} onArchive={archiveCategory} />}
-    {taskForm && <TaskFormDialog key={taskForm.id ?? 'new-task'} categories={categoryOptions} initial={taskForm.draft} onSubmit={saveTaskFromForm} onCancel={() => setTaskForm(null)} />}
+    {taskForm && <TaskFormDialog key={taskForm.id ?? 'new-task'} categories={taskFormCategories} initial={taskForm.draft} onSubmit={saveTaskFromForm} onCancel={() => setTaskForm(null)} />}
     {deleteConfirmation && <ConfirmDialog title="Delete task?" message={`“${deleteConfirmation.title}” and its recorded history will be permanently removed.`} confirmLabel="Delete task" onConfirm={() => run(confirmTaskDelete)} onCancel={() => setDeleteConfirmation(null)} />}
   </div>
 

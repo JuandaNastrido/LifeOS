@@ -1,5 +1,22 @@
 import { expect, test } from '@playwright/test'
 
+const browserErrors = new WeakMap<import('@playwright/test').Page, { console: string[]; page: string[] }>()
+
+test.beforeEach(async ({ page }) => {
+  const errors = { console: [] as string[], page: [] as string[] }
+  browserErrors.set(page, errors)
+  page.on('console', (message) => { if (message.type() === 'error') errors.console.push(message.text()) })
+  page.on('pageerror', (error) => errors.page.push(error.message))
+})
+
+test.afterEach(async ({ page }) => {
+  const layout = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth }))
+  expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
+  const errors = browserErrors.get(page)
+  expect(errors?.console ?? []).toEqual([])
+  expect(errors?.page ?? []).toEqual([])
+})
+
 test('C1 onboarding, theme persistence, navigation, screenshots and responsive layout', async ({ page }, testInfo) => {
   const consoleErrors: string[] = []
   const pageErrors: string[] = []
@@ -66,7 +83,7 @@ async function expectNoHorizontalOverflow(page: import('@playwright/test').Page)
 }
 
 test('head pre-paint theme initialization handles light, dark, system, missing, and invalid preferences', async ({ page }) => {
-  await page.route('**/src/main.tsx', (route) => route.abort())
+  await page.route('**/src/main.tsx', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body: '' }))
   const cases: Array<{ value: string | null; system: 'light' | 'dark'; expectedDark: boolean }> = [
     { value: 'light', system: 'dark', expectedDark: false },
     { value: 'dark', system: 'light', expectedDark: true },

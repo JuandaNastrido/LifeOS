@@ -11,6 +11,11 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     clearMocks: true,
+    coverage: {
+      provider: 'v8',
+      include: ['src/domain/planning/**/*.ts'],
+      thresholds: { branches: 90 },
+    },
     exclude: ['e2e/**', 'node_modules/**', 'dist/**', '.git/**', 'coverage/**', 'playwright-report/**', 'test-results/**'],
   },
 })

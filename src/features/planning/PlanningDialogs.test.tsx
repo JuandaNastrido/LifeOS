@@ -8,11 +8,19 @@ import { validateRoutineDraft } from '../../domain/planning/validation'
 import { CategoryManagement } from './CategoryManagement'
 import { RoutineManagement } from './RoutineManagement'
 import { CategoryFormDialog, TaskFormDialog } from './PlanningDialogs'
+import { TimeSummary } from './PlanningCards'
 
 const category: TaskCategory = { id: 'cat-1', name: 'University', colorToken: 'accent-primary', isDefault: true, isArchived: false, sortOrder: 0, createdAt: '', updatedAt: '' }
 afterEach(cleanup)
 
 describe('planning forms and management controls', () => {
+  it('labels Daily View routine targets as weekly values', () => {
+    render(<TimeSummary title="DAILY TIME" activeWindow={1020} scheduled={60} completed={20} free={960} minimum={120} desired={240} remainingMinimum={100} remainingDesired={220} targetLabelPrefix="Weekly " />)
+    expect(screen.getByText('Weekly minimum target')).toBeVisible()
+    expect(screen.getByText('Weekly minimum remaining')).toBeVisible()
+    expect(screen.getByText('Weekly desired target / remaining')).toBeVisible()
+  })
+
   it('validates and submits accessible task fields with selected priority, activity, and duration', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn(async () => {})

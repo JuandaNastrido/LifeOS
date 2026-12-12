@@ -21,12 +21,12 @@ export function getWeekDateRange(date: string, weekStartsOn: 0 | 1): DateRange {
 
 export function calculateDailyTimeSummary(
   date: string,
-  settings: Pick<UserSettings, 'dailyActiveStartMinutes' | 'dailyActiveEndMinutes'>,
+  settings: Pick<UserSettings, 'dailyActiveStartMinutes' | 'dailyActiveEndMinutes' | 'weekStartsOn'>,
   tasks: readonly Task[],
   occurrences: readonly VirtualRoutineOccurrence[] = [],
   activeRoutines: readonly Routine[] = [],
 ): PlanningTimeSummary {
-  return calculateTimeSummary({ startDate: date, endDate: date }, getActiveWindowMinutes(settings), tasks, occurrences, activeRoutines)
+  return calculateTimeSummary({ startDate: date, endDate: date }, getActiveWindowMinutes(settings), tasks, occurrences, activeRoutines, getWeekDateRange(date, settings.weekStartsOn))
 }
 
 export function calculateWeeklyTimeSummary(
@@ -37,7 +37,8 @@ export function calculateWeeklyTimeSummary(
   activeRoutines: readonly Routine[] = [],
 ): PlanningTimeSummary {
   const activeWindowMinutes = getActiveWindowMinutes(settings) * 7
-  return calculateTimeSummary(getWeekDateRange(date, settings.weekStartsOn), activeWindowMinutes, tasks, occurrences, activeRoutines)
+  const range = getWeekDateRange(date, settings.weekStartsOn)
+  return calculateTimeSummary(range, activeWindowMinutes, tasks, occurrences, activeRoutines, range)
 }
 
 export function calculateTimeSummary(
@@ -46,6 +47,7 @@ export function calculateTimeSummary(
   tasks: readonly Task[],
   occurrences: readonly VirtualRoutineOccurrence[] = [],
   activeRoutines: readonly Routine[] = [],
+  targetRange: DateRange = range,
 ): PlanningTimeSummary {
   const scheduledByActivity = zeroActivityRecord()
   const completedByActivity = zeroActivityRecord()
@@ -55,19 +57,19 @@ export function calculateTimeSummary(
   const scopedTasks = tasks.filter((task) => task.scheduledDate !== null && inRange(task.scheduledDate, range) && task.status !== 'cancelled')
   const scopedOccurrences = occurrences.filter((occurrence) => inRange(occurrence.occurrenceDate, range) && !materialized.has(occurrence.id))
   let scheduledMinutes = 0
+  const completedTasks = tasks.filter((task) => task.status === 'completed' && task.completedAt !== null && inRange(localDate(task.completedAt), range))
   let completedRecordedMinutes = 0
-  let completedTaskCount = 0
+  const completedTaskCount = completedTasks.length
 
   for (const task of scopedTasks) {
     const minutes = safeDuration(task.estimatedMinutes)
     scheduledMinutes += minutes
     scheduledByActivity[task.activityType] += minutes
-    if (task.status === 'completed') {
-      completedTaskCount += 1
-      const actual = safeDuration(task.actualMinutes)
-      completedRecordedMinutes += actual
-      completedByActivity[task.activityType] += actual
-    }
+  }
+  for (const task of completedTasks) {
+    const actual = safeDuration(task.actualMinutes)
+    completedRecordedMinutes += actual
+    completedByActivity[task.activityType] += actual
   }
   for (const occurrence of scopedOccurrences) {
     const minutes = safeDuration(occurrence.durationMinutes)
@@ -75,8 +77,15 @@ export function calculateTimeSummary(
     scheduledByActivity[occurrence.activityType] += minutes
   }
 
-  const minimumWeeklyTargetMinutes = activeRoutines.reduce((sum, routine) => sum + safeNonNegative(routine.minWeeklyMinutes), 0)
-  const desiredWeeklyTargetMinutes = activeRoutines.reduce((sum, routine) => sum + safeNonNegative(routine.desiredWeeklyMinutes), 0)
+  const targets = activeRoutines.filter((routine) => routine.isActive).map((routine) => {
+    const completedForRoutine = tasks.filter((task) => task.routineId === routine.id && task.occurrenceDate !== null && task.status === 'completed' && task.completedAt !== null && inRange(localDate(task.completedAt), targetRange))
+      .reduce((sum, task) => sum + safeDuration(task.actualMinutes), 0)
+    return { minimum: safeNonNegative(routine.minWeeklyMinutes), desired: safeNonNegative(routine.desiredWeeklyMinutes), completed: completedForRoutine }
+  })
+  const minimumWeeklyTargetMinutes = targets.reduce((sum, target) => sum + target.minimum, 0)
+  const desiredWeeklyTargetMinutes = targets.reduce((sum, target) => sum + target.desired, 0)
+  const remainingMinimumMinutes = targets.reduce((sum, target) => sum + Math.max(0, target.minimum - target.completed), 0)
+  const remainingDesiredMinutes = targets.reduce((sum, target) => sum + Math.max(0, target.desired - target.completed), 0)
   const active = safeNonNegative(activeWindowMinutes)
   const safeScheduled = safeNonNegative(scheduledMinutes)
   return {
@@ -86,8 +95,8 @@ export function calculateTimeSummary(
     unallocatedMinutes: Math.max(0, active - safeScheduled),
     minimumWeeklyTargetMinutes,
     desiredWeeklyTargetMinutes,
-    remainingMinimumMinutes: Math.max(0, minimumWeeklyTargetMinutes - completedRecordedMinutes),
-    remainingDesiredMinutes: Math.max(0, desiredWeeklyTargetMinutes - completedRecordedMinutes),
+    remainingMinimumMinutes,
+    remainingDesiredMinutes,
     scheduledByActivity,
     completedByActivity,
     scheduledTaskCount: scopedTasks.length + scopedOccurrences.length,
@@ -95,11 +104,19 @@ export function calculateTimeSummary(
   }
 }
 
+export function getCompletedTasksOnDate(tasks: readonly Task[], date: string): Task[] {
+  return tasks.filter((task) => task.status === 'completed' && task.completedAt !== null && localDate(task.completedAt) === date)
+}
+
 function zeroActivityRecord(): PlanningTimeSummary['scheduledByActivity'] {
   return Object.fromEntries(activityTypes.map((activityType) => [activityType, 0])) as PlanningTimeSummary['scheduledByActivity']
 }
 
 function inRange(date: string, range: DateRange): boolean { return date >= range.startDate && date <= range.endDate }
+function localDate(timestamp: string): string {
+  const parsed = new Date(timestamp)
+  return Number.isNaN(parsed.getTime()) ? '' : format(parsed, 'yyyy-MM-dd')
+}
 function safeDuration(minutes: number | null): number { return Number.isSafeInteger(minutes) && (minutes ?? 0) > 0 ? minutes! : 0 }
 function safeNonNegative(minutes: number): number { return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : 0 }
 

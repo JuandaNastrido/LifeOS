@@ -12,10 +12,11 @@ export async function listRoutines(database: LifeOSDatabase): Promise<Routine[]>
 export async function saveRoutine(database: LifeOSDatabase, draft: RoutineDraft, routineId?: string): Promise<Routine> {
   return database.transaction('rw', database.routines, database.taskCategories, async () => {
     const categories = await database.taskCategories.toArray()
-    const validation = validateRoutineDraft(draft, new Set(categories.filter((category) => !category.isArchived).map((category) => category.id)))
-    if (!validation.valid) throw new Error(Object.values(validation.errors)[0])
     const existing = routineId ? await database.routines.get(routineId) : undefined
     if (routineId && !existing) throw new Error('Routine no longer exists.')
+    const allowedCategoryIds = new Set(categories.filter((category) => !category.isArchived || category.id === existing?.categoryId).map((category) => category.id))
+    const validation = validateRoutineDraft(draft, allowedCategoryIds)
+    if (!validation.valid) throw new Error(Object.values(validation.errors)[0])
     const timestamp = nowIso()
     const routine: Routine = { ...validation.value, id: existing?.id ?? crypto.randomUUID(), createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp }
     await database.routines.put(routine)

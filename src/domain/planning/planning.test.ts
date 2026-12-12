@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Routine, Task, TaskCategory, UserSettings } from '../../db/types'
-import { calculateDailyTimeSummary, calculateWeeklyTimeSummary, formatDuration, getActiveWindowMinutes, getWeekDateRange, shiftDate } from './timeCalculations'
+import { calculateDailyTimeSummary, calculateWeeklyTimeSummary, formatDuration, getActiveWindowMinutes, getWeekDateRange, getCompletedTasksOnDate, shiftDate } from './timeCalculations'
 import { projectRoutineOccurrences } from './routineProjection'
 import { activeCategories, filterTasks, scheduledTaskDuration } from './taskCalculations'
-import { normalizeDays, routineDaysMatch, taskCompletionPatch, taskReopenPatch, validateRoutineDraft, validateTaskDraft } from './validation'
+import { isValidLocalDate, normalizeDays, preserveDeferredFromDate, routineDaysMatch, taskCompletionPatch, taskReopenPatch, validateRoutineDraft, validateTaskDraft } from './validation'
 import type { RoutineDraft, TaskDraft } from './types'
 
 const settings = { dailyActiveStartMinutes: 300, dailyActiveEndMinutes: 1320, weekStartsOn: 1 } as Pick<UserSettings, 'dailyActiveStartMinutes' | 'dailyActiveEndMinutes' | 'weekStartsOn'>
@@ -24,8 +24,8 @@ describe('planning time calculations', () => {
 
   it('calculates scheduled, completed actual, routine targets, and unallocated time without filling it', () => {
     const routines = [routine()]
-    const summary = calculateDailyTimeSummary('2026-12-07', settings, [task({ status: 'completed', actualMinutes: 25 })], [], routines)
-    expect(summary).toMatchObject({ activeWindowMinutes: 1020, scheduledMinutes: 45, completedRecordedMinutes: 25, unallocatedMinutes: 975, minimumWeeklyTargetMinutes: 60, desiredWeeklyTargetMinutes: 120, remainingMinimumMinutes: 35, remainingDesiredMinutes: 95, completedTaskCount: 1 })
+    const summary = calculateDailyTimeSummary('2026-12-07', settings, [task({ status: 'completed', completedAt: '2026-12-07T12:00:00', actualMinutes: 25 })], [], routines)
+    expect(summary).toMatchObject({ activeWindowMinutes: 1020, scheduledMinutes: 45, completedRecordedMinutes: 25, unallocatedMinutes: 975, minimumWeeklyTargetMinutes: 60, desiredWeeklyTargetMinutes: 120, remainingMinimumMinutes: 60, remainingDesiredMinutes: 120, completedTaskCount: 1 })
     expect(summary.completedByActivity.flexible_task).toBe(25)
   })
 
@@ -69,13 +69,43 @@ describe('planning time calculations', () => {
     expect(summary.scheduledTaskCount).toBe(1)
   })
 
+  it('tracks weekly targets per routine and only uses each routine’s completed materialized actual minutes', () => {
+    const routines = [routine({ id: 'japanese', minWeeklyMinutes: 60, desiredWeeklyMinutes: 100 }), routine({ id: 'reading', minWeeklyMinutes: 40, desiredWeeklyMinutes: 60 })]
+    const completed = (id: string, routineId: string | null, actualMinutes: number) => task({ id, status: 'completed', completedAt: '2026-12-10T09:00:00.000Z', routineId, occurrenceDate: routineId ? '2026-12-10' : null, actualMinutes })
+    const unrelated = calculateWeeklyTimeSummary('2026-12-09', settings, [completed('university', null, 80)], [], routines)
+    expect(unrelated).toMatchObject({ minimumWeeklyTargetMinutes: 100, desiredWeeklyTargetMinutes: 160, remainingMinimumMinutes: 100, remainingDesiredMinutes: 160 })
+    const progressed = calculateWeeklyTimeSummary('2026-12-09', settings, [completed('j-task', 'japanese', 70), completed('r-task', 'reading', 10)], [], routines)
+    expect(progressed).toMatchObject({ remainingMinimumMinutes: 30, remainingDesiredMinutes: 80 })
+    const daily = calculateDailyTimeSummary('2026-12-07', settings, [completed('j-task', 'japanese', 70)], [], routines)
+    expect(daily).toMatchObject({ remainingMinimumMinutes: 40, remainingDesiredMinutes: 90 })
+    expect(calculateWeeklyTimeSummary('2026-12-09', settings, [completed('j-task', 'japanese', 70)], [], [...routines, routine({ id: 'inactive', isActive: false, minWeeklyMinutes: 999, desiredWeeklyMinutes: 999 })])).toMatchObject({ minimumWeeklyTargetMinutes: 100, desiredWeeklyTargetMinutes: 160, remainingMinimumMinutes: 40 })
+  })
+
+  it('uses configured Sunday and Monday weeks for daily routine progress and completion attribution', () => {
+    const sundayCompletion = task({ status: 'completed', completedAt: '2026-12-06T16:00:00.000Z', routineId: 'r1', occurrenceDate: '2026-12-06', actualMinutes: 30, scheduledDate: '2026-12-05' })
+    const mondayStart = calculateDailyTimeSummary('2026-12-07', settings, [sundayCompletion], [], [routine()])
+    const sundayStart = calculateDailyTimeSummary('2026-12-07', { ...settings, weekStartsOn: 0 }, [sundayCompletion], [], [routine()])
+    expect(mondayStart.remainingMinimumMinutes).toBe(60)
+    expect(sundayStart.remainingMinimumMinutes).toBe(30)
+    expect(calculateDailyTimeSummary('2026-12-06', settings, [sundayCompletion]).completedRecordedMinutes).toBe(30)
+  })
+
+  it('attributes completion by local completedAt date, including unscheduled tasks, separately from scheduled time', () => {
+    const completionDay = task({ id: 'shifted', status: 'completed', scheduledDate: '2026-12-07', completedAt: '2026-12-08T12:30:00', estimatedMinutes: 90, actualMinutes: 35 })
+    const inbox = task({ id: 'inbox-done', status: 'completed', scheduledDate: null, completedAt: '2026-12-08T13:00:00', estimatedMinutes: 60, actualMinutes: 20 })
+    const cancelled = task({ id: 'cancelled', status: 'cancelled', completedAt: '2026-12-08T14:00:00', actualMinutes: 70 })
+    expect(calculateDailyTimeSummary('2026-12-07', settings, [completionDay]).scheduledMinutes).toBe(90)
+    expect(calculateDailyTimeSummary('2026-12-08', settings, [completionDay, inbox, cancelled])).toMatchObject({ scheduledMinutes: 0, completedRecordedMinutes: 55, completedTaskCount: 2 })
+    expect(getCompletedTasksOnDate([completionDay, inbox, cancelled], '2026-12-08').map(({ id }) => id)).toEqual(['shifted', 'inbox-done'])
+  })
+
   it('ignores out-of-range, unscheduled, and cancelled tasks and counts only completed actual time', () => {
     const tasks = [
       task({ id: 'outside', scheduledDate: '2026-12-08' }),
       task({ id: 'inbox', scheduledDate: null }),
       task({ id: 'cancelled', status: 'cancelled' }),
-      task({ id: 'zero-actual', status: 'completed', actualMinutes: 0 }),
-      task({ id: 'unsafe', estimatedMinutes: Number.MAX_SAFE_INTEGER + 1, status: 'completed', actualMinutes: Number.MAX_SAFE_INTEGER + 1 }),
+      task({ id: 'zero-actual', status: 'completed', completedAt: '2026-12-07T12:00:00', actualMinutes: 0 }),
+      task({ id: 'unsafe', estimatedMinutes: Number.MAX_SAFE_INTEGER + 1, status: 'completed', completedAt: '2026-12-07T12:00:00', actualMinutes: Number.MAX_SAFE_INTEGER + 1 }),
     ]
     const occurrences = [
       { id: 'r1:2026-12-08', routineId: 'r1', routineTitle: 'Read', occurrenceDate: '2026-12-08', title: 'Outside', description: '', categoryId: 'cat', categoryName: 'Personal', activityType: 'learning', preferredStartMinutes: null, durationMinutes: 20 },
@@ -126,6 +156,10 @@ describe('planning validation and task filters', () => {
     expect(validateTaskDraft({ ...draft, activityType: 'invalid' as Task['activityType'] }, new Set(['cat']))).toMatchObject({ valid: false })
     expect(validateTaskDraft({ ...draft, scheduledStartMinutes: -1 }, new Set(['cat']))).toMatchObject({ valid: false })
     expect(validateTaskDraft({ ...draft, scheduledDate: '2026-12-07' }, new Set(['cat']))).toMatchObject({ valid: false })
+    expect(isValidLocalDate('2024-02-29')).toBe(true)
+    expect(isValidLocalDate('2026-02-29')).toBe(false)
+    expect(isValidLocalDate('2026-2-09')).toBe(false)
+    expect(validateTaskDraft({ ...draft, deadlineDate: '2026-13-01' }, new Set(['cat']))).toMatchObject({ valid: false })
   })
 
   it('validates daily and weekday recurrence rules and weekly targets', () => {
@@ -169,7 +203,13 @@ describe('planning validation and task filters', () => {
     expect(routineDaysMatch(routine({ recurrenceType: 'weekly', daysOfWeek: [2] }), 3)).toBe(false)
     expect(taskCompletionPatch(task(), null, 'now')).toEqual({ status: 'completed', completedAt: 'now', actualMinutes: null })
     expect(taskCompletionPatch(task({ actualMinutes: 20 }), 10, 'now')).toEqual({ status: 'completed', completedAt: 'now', actualMinutes: 10 })
-    expect(taskReopenPatch('inbox', null)).toMatchObject({ completedAt: null, scheduledDate: null, deferredFromDate: null })
+    expect(taskCompletionPatch(task({ status: 'completed', actualMinutes: 20 }), null, 'later').actualMinutes).toBe(20)
+    expect(taskReopenPatch('inbox', null)).toMatchObject({ completedAt: null, actualMinutes: null, scheduledDate: null, deferredFromDate: null })
     expect(taskReopenPatch('deferred', '2026-12-09')).toMatchObject({ scheduledDate: '2026-12-09', deferredFromDate: '2026-12-09' })
+    expect(taskReopenPatch('planned', '2026-12-12', '2026-12-10')).toMatchObject({ scheduledDate: '2026-12-12', deferredFromDate: '2026-12-10' })
+    expect(preserveDeferredFromDate(null, '2026-12-10', '2026-12-11')).toBe('2026-12-10')
+    expect(preserveDeferredFromDate('2026-12-10', '2026-12-12', '2026-12-13')).toBe('2026-12-10')
+    expect(preserveDeferredFromDate(null, '2026-12-10', '2026-12-10')).toBeNull()
+    expect(preserveDeferredFromDate(null, '2026-12-10', '2026-12-10', true)).toBe('2026-12-10')
   })
 })
