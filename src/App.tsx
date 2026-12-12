@@ -8,7 +8,7 @@ import { Onboarding } from './features/Onboarding'
 import { applyTheme, readSidebarCollapsed, readThemePreference, writeSidebarCollapsed } from './lib/storagePreferences'
 
 const OverviewPage = lazy(() => import('./features/pages').then((module) => ({ default: module.OverviewPage })))
-const PlanningPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="planning" /> })))
+const PlanningPage = lazy(() => import('./features/planning/PlanningPage').then((module) => ({ default: module.PlanningPage })))
 const FinancePage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="finance" /> })))
 const LearningPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="learning" /> })))
 const GoalsPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="goals" /> })))

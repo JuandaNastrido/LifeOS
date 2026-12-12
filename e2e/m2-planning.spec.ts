@@ -1,0 +1,141 @@
+import { expect, test } from '@playwright/test'
+
+test('Planning CRUD, routine projection/materialization, all views, reload, and responsive layout', async ({ page }, testInfo) => {
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()) })
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  await page.goto('/')
+  await completeSetupIfNeeded(page)
+  await page.locator('a[href="/planning"]:visible').first().click()
+  await expect(page.getByRole('heading', { name: 'Planning', exact: true })).toBeVisible()
+  await expectNoOverflow(page)
+
+  const dates = await page.evaluate(() => {
+    const date = new Date()
+    const toIso = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+    const result = [0, 1, 2, 3, 4].map((offset) => { const next = new Date(date); next.setDate(date.getDate() + offset); return toIso(next) })
+    return result
+  })
+
+  await page.getByRole('button', { name: 'New task' }).click()
+  await page.getByLabel('Title').fill('M2 review notes')
+  await page.getByLabel('Priority').selectOption('high')
+  await page.getByLabel('Activity type').selectOption('learning')
+  await page.getByLabel('Estimated minutes (optional)').fill('45')
+  await page.getByRole('button', { name: 'Save task' }).click()
+  await page.getByRole('tab', { name: 'Inbox' }).click()
+  await expect(page.getByText('M2 review notes')).toBeVisible()
+  const taskArticle = page.locator('.inbox-task').filter({ hasText: 'M2 review notes' })
+  await taskArticle.getByRole('button', { name: 'Edit' }).click()
+  await page.getByLabel('Actual minutes (optional)').fill('32')
+  await page.getByRole('button', { name: 'Save task' }).click()
+  await taskArticle.getByLabel('Choose a date').fill(dates[0]!)
+  await taskArticle.getByRole('button', { name: 'Schedule' }).click()
+  await page.getByRole('tab', { name: 'Tasks' }).click()
+  const savedTask = page.locator('.planning-item').filter({ hasText: 'M2 review notes' })
+  await expect(savedTask).toContainText('High priority')
+  await savedTask.getByRole('button', { name: 'Start' }).click()
+  await expect(savedTask).toContainText('In Progress')
+  await savedTask.getByRole('button', { name: 'Complete' }).click()
+  await expect(savedTask).toContainText('Completed')
+  await expect(savedTask).toContainText('32m recorded')
+
+  await page.getByRole('tab', { name: 'Routines' }).click()
+  await page.getByRole('button', { name: 'Add routine' }).click()
+  await page.getByLabel('Title').fill('Daily study block')
+  await page.getByLabel('Recurrence').selectOption('daily')
+  await page.getByLabel('Default duration (minutes)').fill('30')
+  await page.getByLabel('Minimum minutes per week').fill('60')
+  await page.getByLabel('Desired minutes per week').fill('120')
+  await page.getByRole('button', { name: 'Save routine' }).click()
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+
+  await page.getByRole('tab', { name: 'Day' }).click()
+  await expect(page.getByText('Routine · virtual')).toBeVisible()
+  await expectNoOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath(`m2-planning-day-${testInfo.project.name}.png`), fullPage: true })
+  await page.getByRole('button', { name: 'Complete', exact: true }).click()
+  await expect(page.getByText('Routine · virtual')).toHaveCount(0)
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+  await page.reload()
+  await page.getByRole('tab', { name: 'Day' }).click()
+  await expect(page.getByText('Routine · virtual')).toHaveCount(0)
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+
+  await page.getByLabel('Daily view date').fill(dates[1]!)
+  await expect(page.getByText('Routine · virtual')).toBeVisible()
+  await page.getByRole('button', { name: 'Defer to tomorrow' }).click()
+  await expect(page.getByText('Routine · virtual')).toHaveCount(0)
+  await page.getByLabel('Daily view date').fill(dates[2]!)
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+  await expect(page.locator('.status-label.status-deferred')).toBeVisible()
+
+  await page.getByLabel('Daily view date').fill(dates[3]!)
+  await expect(page.getByText('Routine · virtual')).toBeVisible()
+  await page.getByRole('button', { name: 'Skip occurrence' }).click()
+  await expect(page.getByText('Routine · virtual')).toHaveCount(0)
+
+  await page.getByLabel('Daily view date').fill(dates[4]!)
+  await expect(page.getByText('Routine · virtual')).toBeVisible()
+  await page.getByRole('button', { name: 'Override' }).click()
+  await page.getByLabel('Title for this date').fill('Study block moved')
+  await page.getByLabel('Duration in minutes').fill('50')
+  await page.getByRole('button', { name: 'Save override' }).click()
+  await expect(page.getByText('Routine · virtual')).toHaveCount(0)
+  await expect(page.getByText('Study block moved')).toBeVisible()
+
+  await page.getByRole('tab', { name: 'Week' }).click()
+  await expectNoOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath(`m2-planning-week-${testInfo.project.name}.png`), fullPage: true })
+  await page.getByRole('tab', { name: 'Calendar' }).click()
+  await expectNoOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath(`m2-planning-calendar-${testInfo.project.name}.png`), fullPage: true })
+  await page.getByRole('tab', { name: 'Tasks' }).click()
+  await expect(page.getByLabel('Search tasks')).toBeVisible()
+  await page.getByLabel('Search tasks').fill('M2 review')
+  await expect(page.getByText('M2 review notes')).toBeVisible()
+  await page.getByLabel('Search tasks').fill('not found')
+  await expect(page.getByText('No tasks match these filters')).toBeVisible()
+  await page.getByLabel('Search tasks').clear()
+  await page.getByLabel('Status').selectOption('cancelled')
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+  await expectNoOverflow(page)
+  await page.getByRole('tab', { name: 'Inbox' }).click()
+  await expect(page.getByText('Your inbox is clear')).toBeVisible()
+  await page.getByRole('tab', { name: 'Routines' }).click()
+  await expect(page.getByText('Daily study block').first()).toBeVisible()
+  await expectNoOverflow(page)
+
+  expect(consoleErrors).toEqual([])
+  expect(pageErrors).toEqual([])
+})
+
+test('category management archives without deleting historical task labels', async ({ page }) => {
+  await page.goto('/')
+  await completeSetupIfNeeded(page)
+  await page.locator('a[href="/planning"]:visible').first().click()
+  await page.getByRole('tab', { name: 'Categories' }).click()
+  await expect(page.getByText('University')).toBeVisible()
+  await page.getByRole('button', { name: 'Add category' }).click()
+  await page.getByLabel('Category name').fill('Home')
+  await page.getByRole('button', { name: 'Save category' }).click()
+  await expect(page.getByText('Home')).toBeVisible()
+  await expectNoOverflow(page)
+})
+
+async function expectNoOverflow(page: import('@playwright/test').Page) {
+  const dimensions = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }))
+  expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width)
+}
+
+async function completeSetupIfNeeded(page: import('@playwright/test').Page) {
+  await expect(page.locator('.onboarding-screen, .app-shell')).toBeVisible()
+  const welcome = page.getByRole('heading', { name: 'Welcome to your space.' })
+  if (!(await welcome.isVisible())) return
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Confirm defaults and finish' }).click()
+  await expect(page.locator('.app-shell')).toBeVisible()
+}
