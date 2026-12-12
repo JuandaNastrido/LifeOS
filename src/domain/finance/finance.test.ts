@@ -4,7 +4,7 @@ import { createBudgetIdentity, validateEnvelopeTransfer } from './envelopeCalcul
 import { assertConservation, assertEnvelopeBalancesNonNegative, calculateFinancialSnapshot, calculateShortfall, deriveMonthKey, expenseByCategory, incomeBySource, isBalanceConserved, totalEnvelopeBalances } from './ledger'
 import { calculateOjolEarnings } from './ojolCalculations'
 import { calculateReconciliationDelta, createReconciliationTransaction, reconciliationHistory } from './reconciliation'
-import { balanceAfterTransaction, calculateExpenseAvailableBalance, confirmExpectedIncome, removeTransactionEffect, signedAmount, simulateTransaction, updateTransactionMonth, validateProposedTransaction, validateTransaction } from './transactionCalculations'
+import { balanceAfterTransaction, calculateExpenseAvailableBalance, confirmExpectedIncome, removeTransactionEffect, signedAmount, simulateTransaction, UnallocatedShortfallConfirmationRequired, updateTransactionMonth, validateProposedTransaction, validateTransaction, validateTransactionDeletion } from './transactionCalculations'
 import { assertIdr, assertMonthKey, assertTransferPath, monthKeyForDate, safeAdd, safeSum } from './validation'
 import type { BudgetRecord, FinanceAllocation, FinanceEnvelope, FinanceIncomeSource, FinanceSnapshotInput, FinanceTransaction } from './types'
 
@@ -131,7 +131,15 @@ describe('transaction validation and income guards', () => {
     const state = input(100, [original, transaction('use', { amountIdr: 250 })])
     expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 150 }, 'old')).not.toThrow()
     expect(() => validateProposedTransaction(state, incomeDraft)).not.toThrow()
-    expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 50 }, 'old')).toThrow(/Unallocated negative/)
+    expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 50 }, 'old')).toThrow(UnallocatedShortfallConfirmationRequired)
+    expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 50 }, 'old', 101)).toThrow(UnallocatedShortfallConfirmationRequired)
+    expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 50 }, 'old', 100)).not.toThrow()
+    const reverted = { ...original, incomeStatus: 'expected' as const }
+    expect(() => validateProposedTransaction(state, reverted, 'old')).toThrow(UnallocatedShortfallConfirmationRequired)
+    expect(() => validateProposedTransaction(state, reverted, 'old', 150)).not.toThrow()
+    expect(() => validateTransactionDeletion(state, 'old')).toThrow(UnallocatedShortfallConfirmationRequired)
+    expect(() => validateTransactionDeletion(state, 'old', 150)).not.toThrow()
+    expect(() => validateTransactionDeletion(state, 'missing')).toThrow(/no longer exists/)
     expect(() => validateProposedTransaction(state, { ...incomeDraft, amountIdr: 300 }, 'missing')).toThrow(/no longer exists/)
     expect(() => validateProposedTransaction(input(0, [], [allocation('seed', 100, null, 'living')]), { ...expenseDraft, amountIdr: 101, sourceEnvelopeId: 'living' })).toThrow(/negative/)
     expect(calculateExpenseAvailableBalance(-20, null)).toBe(-20); expect(calculateExpenseAvailableBalance(-20, 5)).toBe(5)

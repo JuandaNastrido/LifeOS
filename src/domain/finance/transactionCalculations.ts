@@ -4,6 +4,13 @@ import type { FinanceAllocation, FinanceEnvelope, FinanceSnapshotInput, FinanceT
 
 export interface TransactionDraft extends Omit<FinanceTransaction, 'id'> { id?: string }
 
+export class UnallocatedShortfallConfirmationRequired extends Error {
+  constructor(readonly resultingShortfallIdr: number) {
+    super(`Confirm the resulting Unallocated shortfall of Rp ${new Intl.NumberFormat('id-ID').format(resultingShortfallIdr)}.`)
+    this.name = 'UnallocatedShortfallConfirmationRequired'
+  }
+}
+
 export function validateTransaction(draft: TransactionDraft): void {
   assertIdr(draft.amountIdr, 'Transaction amount')
   const monthKey = monthKeyForDate(draft.date)
@@ -20,7 +27,7 @@ export function validateTransaction(draft: TransactionDraft): void {
   }
 }
 
-export function validateProposedTransaction(input: FinanceSnapshotInput, proposed: TransactionDraft, currentId?: string): void {
+export function validateProposedTransaction(input: FinanceSnapshotInput, proposed: TransactionDraft, currentId?: string, confirmedShortfallIdr?: number): void {
   validateTransaction(proposed)
   const before = input.transactions
   const withoutOld = currentId ? before.filter(({ id }) => id !== currentId) : before
@@ -34,7 +41,19 @@ export function validateProposedTransaction(input: FinanceSnapshotInput, propose
     transaction.type !== 'income' || transaction.incomeStatus !== 'confirmed' || transaction.amountIdr < old.amountIdr
   )
   if (reducesConfirmedIncome && next.unallocatedBalanceIdr < 0) {
-    throw new Error('This change would make Unallocated negative. Transfer available money from an envelope first, or record a Balance Reconciliation.')
+    const resultingShortfallIdr = Math.abs(next.unallocatedBalanceIdr)
+    if (confirmedShortfallIdr !== resultingShortfallIdr) throw new UnallocatedShortfallConfirmationRequired(resultingShortfallIdr)
+  }
+}
+
+export function validateTransactionDeletion(input: FinanceSnapshotInput, id: string, confirmedShortfallIdr?: number): void {
+  const old = input.transactions.find((transaction) => transaction.id === id)
+  if (!old) throw new Error('Transaction no longer exists.')
+  const next = calculateFinancialSnapshot({ ...input, transactions: input.transactions.filter((transaction) => transaction.id !== id) })
+  assertEnvelopeBalancesNonNegative(next)
+  if (old.type === 'income' && old.incomeStatus === 'confirmed' && next.unallocatedBalanceIdr < 0) {
+    const resultingShortfallIdr = Math.abs(next.unallocatedBalanceIdr)
+    if (confirmedShortfallIdr !== resultingShortfallIdr) throw new UnallocatedShortfallConfirmationRequired(resultingShortfallIdr)
   }
 }
 

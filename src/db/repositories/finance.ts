@@ -4,7 +4,7 @@ import { assertEnvelopeBalancesNonNegative, calculateFinancialSnapshot, totalEnv
 import { copyPreviousMonthBudgets, validateBudgetLimit } from '../../domain/finance/budgetCalculations'
 import { validateEnvelopeTransfer } from '../../domain/finance/envelopeCalculations'
 import { createReconciliationTransaction } from '../../domain/finance/reconciliation'
-import { confirmExpectedIncome, validateProposedTransaction, type TransactionDraft } from '../../domain/finance/transactionCalculations'
+import { confirmExpectedIncome, validateProposedTransaction, validateTransactionDeletion, type TransactionDraft } from '../../domain/finance/transactionCalculations'
 import { assertIdr, monthKeyForDate } from '../../domain/finance/validation'
 import type { BudgetRecord, FinanceAllocation, FinanceEnvelope, FinanceSnapshotInput, FinanceTransaction } from '../../domain/finance/types'
 
@@ -19,7 +19,7 @@ async function loadSnapshot(database: LifeOSDatabase): Promise<{ settings: UserS
   return { settings, input: { startingBalanceIdr: settings.startingBalanceIdr, transactions: transactions as FinanceTransaction[], envelopes: envelopes as FinanceEnvelope[], allocations: allocations as FinanceAllocation[] } }
 }
 
-export async function saveFinanceTransaction(database: LifeOSDatabase, draft: TransactionDraft, id?: string): Promise<Transaction> {
+export async function saveFinanceTransaction(database: LifeOSDatabase, draft: TransactionDraft, id?: string, confirmedShortfallIdr?: number): Promise<Transaction> {
   return database.transaction('rw', [database.userSettings, database.transactions, database.financialEnvelopes, database.envelopeAllocations, database.incomeSources, database.expenseCategories], async () => {
     const { input } = await loadSnapshot(database)
     const existing = id ? await database.transactions.get(id) : undefined
@@ -37,22 +37,17 @@ export async function saveFinanceTransaction(database: LifeOSDatabase, draft: Tr
         if (!envelope || (envelope.isArchived && envelope.id !== existing?.sourceEnvelopeId)) throw new Error('Choose an active funding envelope for new or reassigned expenses.')
       }
     }
-    validateProposedTransaction(input, { ...draft, isReconciliation: false }, id)
+    validateProposedTransaction(input, { ...draft, isReconciliation: false }, id, confirmedShortfallIdr)
     const transaction: Transaction = { ...draft, id: id ?? newId(), createdAt: existing?.createdAt ?? now(), updatedAt: now(), isReconciliation: false }
     await database.transactions.put(transaction)
     return transaction
   })
 }
 
-export async function deleteFinanceTransaction(database: LifeOSDatabase, id: string): Promise<void> {
+export async function deleteFinanceTransaction(database: LifeOSDatabase, id: string, confirmedShortfallIdr?: number): Promise<void> {
   await database.transaction('rw', database.userSettings, database.transactions, database.financialEnvelopes, database.envelopeAllocations, async () => {
     const { input } = await loadSnapshot(database)
-    const old = input.transactions.find((transaction) => transaction.id === id)
-    if (!old) throw new Error('Transaction no longer exists.')
-    const nextTransactions = input.transactions.filter((transaction) => transaction.id !== id)
-    const next = calculateFinancialSnapshot({ ...input, transactions: nextTransactions })
-    assertEnvelopeBalancesNonNegative(next)
-    if (old.type === 'income' && old.incomeStatus === 'confirmed' && next.unallocatedBalanceIdr < 0) throw new Error('Deleting this confirmed income would make Unallocated negative. Transfer available money from an envelope first, or record a Balance Reconciliation.')
+    validateTransactionDeletion(input, id, confirmedShortfallIdr)
     await database.transactions.delete(id)
   })
 }
@@ -86,7 +81,8 @@ export async function saveStartingBalance(database: LifeOSDatabase, amountIdr: n
   return database.transaction('rw', [database.userSettings, database.transactions, database.financialEnvelopes, database.envelopeAllocations], async () => {
     const { settings, input } = await loadSnapshot(database)
     const historical = input.transactions.length > 0 || input.allocations.length > 0
-    if (historical && !confirmedHistoricalChange) throw new Error('Confirm that you understand this changes the historical starting balance.')
+    const changingHistoricalBalance = amountIdr !== settings.startingBalanceIdr
+    if (historical && changingHistoricalBalance && !confirmedHistoricalChange) throw new Error('Confirm that you understand this changes the historical starting balance.')
     const before = calculateFinancialSnapshot(input)
     const currentRecorded = before.totalRecordedBalanceIdr
     const nextRecorded = currentRecorded + amountIdr - settings.startingBalanceIdr

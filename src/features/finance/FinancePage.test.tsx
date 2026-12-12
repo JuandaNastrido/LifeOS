@@ -1,12 +1,237 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { db } from '../../db/database'
-import { FinancePage } from './FinancePage'
+import { createEnvelopeTransfer, saveFinanceTransaction, saveStartingBalance } from '../../db/repositories/finance'
+import { CategorySpendingBreakdown, CurrencyInput, FinancePage } from './FinancePage'
 
 afterEach(async () => { cleanup(); db.close(); await db.delete() })
 
 describe('Finance UI', () => {
+  it('allows a zero starting balance and saves it without inventing financial records', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Manage' }))
+    const starting = screen.getByLabelText('Amount (IDR)')
+    expect(starting).toHaveValue('0')
+    expect(starting).not.toBeRequired()
+    await user.click(screen.getByRole('button', { name: 'Save starting balance' }))
+    await waitFor(() => expect(screen.getByText('Starting balance updated.')).toBeInTheDocument())
+    expect((await db.userSettings.get('default'))?.startingBalanceIdr).toBe(0)
+    expect(await db.transactions.count()).toBe(0)
+  })
+
+  it('saves a zero budget and displays No budget set', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Budgets' }))
+    const limit = screen.getByLabelText('Amount (IDR)')
+    expect(limit).toHaveValue('0')
+    expect(limit).not.toBeRequired()
+    await user.selectOptions(screen.getByLabelText('Budget category'), (await db.expenseCategories.toArray())[0]!.id)
+    await user.click(screen.getByRole('button', { name: 'Save budget' }))
+    await waitFor(() => expect(screen.getByText('Budget saved.')).toBeInTheDocument())
+    expect(screen.getByText('No budget set')).toBeInTheDocument()
+    expect((await db.budgets.toArray())[0]?.limitAmountIdr).toBe(0)
+  })
+
+  it('accepts Rp0 as actual counted cash and records the resulting reconciliation', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    await saveStartingBalance(db, 1_000)
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Reports' }))
+    const actual = screen.getByLabelText('Amount (IDR)')
+    expect(actual).toHaveValue('0')
+    expect(actual).not.toBeRequired()
+    await user.type(screen.getByLabelText('Note'), 'Counted cash is zero')
+    await user.click(screen.getByRole('button', { name: 'Reconcile balance' }))
+    await waitFor(() => expect(screen.getByText('Reconciliation recorded.')).toBeInTheDocument())
+    expect(await db.transactions.toArray()).toEqual(expect.arrayContaining([expect.objectContaining({ amountIdr: 1_000, type: 'expense', isReconciliation: true, notes: 'Counted cash is zero' })]))
+  })
+
+  it('keeps zero transaction and transfer amounts invalid', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Transactions' }))
+    const transactionAmount = screen.getByLabelText('Amount (IDR)')
+    expect(transactionAmount).toBeRequired()
+    await user.type(transactionAmount, '0')
+    expect(transactionAmount).toHaveValue('0')
+    expect(transactionAmount).toBeInvalid()
+    expect(screen.getByRole('button', { name: 'Add transaction' })).toBeDisabled()
+    expect(await db.transactions.count()).toBe(0)
+    await user.click(screen.getByRole('button', { name: 'Envelopes' }))
+    const transferAmount = screen.getByLabelText('Amount (IDR)')
+    expect(transferAmount).toBeRequired()
+    expect(screen.getByRole('button', { name: 'Record transfer' })).toBeDisabled()
+    expect(await db.envelopeAllocations.count()).toBe(0)
+  })
+
+  it('rejects decimal and negative currency input values', async () => {
+    const user = userEvent.setup()
+    const changeValue = vi.fn()
+    render(<CurrencyInput value={0} onChange={changeValue} allowZero />)
+    const input = screen.getByLabelText('Amount (IDR)')
+    await user.clear(input)
+    await user.type(input, '1.5')
+    expect(input).toHaveValue('1.5')
+    expect(input).toBeInvalid()
+    await user.clear(input)
+    await user.type(input, '-10')
+    expect(input).toHaveValue('-10')
+    expect(input).toBeInvalid()
+    expect(changeValue).not.toHaveBeenCalledWith(15)
+    expect(changeValue).not.toHaveBeenCalledWith(-10)
+  })
+
+  it('renders useful empty and one-category expense breakdowns', () => {
+    const { rerender } = render(<CategorySpendingBreakdown entries={[]} />)
+    expect(screen.getByText('No category spending recorded for this period.')).toBeInTheDocument()
+    rerender(<CategorySpendingBreakdown entries={[{ name: 'Food', value: 25_000 }]} />)
+    expect(screen.getByRole('img', { name: /Monthly expense category breakdown: Food/ })).toBeInTheDocument()
+    expect(screen.getByText('Food')).toBeInTheDocument()
+    expect(screen.getByLabelText('Food category spending')).toHaveAttribute('value', '25000')
+    expect(screen.getByText((content) => content.includes('25.000'))).toBeInTheDocument()
+  })
+
+  it('shows the positive resulting shortfall in the non-blocking expense warning', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    const category = (await db.expenseCategories.toArray())[0]!
+    await saveStartingBalance(db, 0)
+    await saveFinanceTransaction(db, { type: 'expense', amountIdr: 100_000, date: '2026-12-10', monthKey: '2026-12', description: 'Earlier expense', notes: '', incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: null, isOjolOperational: false, isReconciliation: false })
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Transactions' }))
+    await user.selectOptions(screen.getByLabelText('Transaction type'), 'expense')
+    await user.type(screen.getByLabelText('Amount (IDR)'), '200000')
+    expect(screen.getByRole('status')).toHaveTextContent(/shortfall of.*300\.000/)
+    expect(screen.getByRole('button', { name: 'Add transaction' })).toBeEnabled()
+  })
+
+  it('requires an explicit historical starting-balance dialog, supports cancel and confirm', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    await saveStartingBalance(db, 1_000_000)
+    const source = (await db.incomeSources.toArray())[0]!
+    await saveFinanceTransaction(db, { type: 'income', amountIdr: 50_000, date: '2026-12-10', monthKey: '2026-12', description: 'Historical income', notes: '', incomeStatus: 'confirmed', incomeSourceId: source.id, expenseCategoryId: null, sourceEnvelopeId: null, isOjolOperational: null, isReconciliation: false })
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Manage' }))
+    const starting = screen.getByLabelText('Amount (IDR)')
+    await user.clear(starting)
+    await user.type(starting, '2000000')
+    await user.click(screen.getByRole('button', { name: 'Save starting balance' }))
+    let dialog = screen.getByRole('dialog', { name: 'Confirm historical starting balance change' })
+    expect(dialog).toHaveTextContent('Rp 1.000.000')
+    expect(dialog).toHaveTextContent('Rp 2.000.000')
+    expect(dialog).toHaveTextContent('shifts historical recorded balances')
+    expect(dialog).toHaveTextContent('below total envelope balances are rejected')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect((await db.userSettings.get('default'))?.startingBalanceIdr).toBe(1_000_000)
+    expect(await db.transactions.count()).toBe(1)
+
+    await user.click(screen.getByRole('button', { name: 'Save starting balance' }))
+    dialog = screen.getByRole('dialog', { name: 'Confirm historical starting balance change' })
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(screen.getByText('Change saved.')).toBeInTheDocument())
+    expect((await db.userSettings.get('default'))?.startingBalanceIdr).toBe(2_000_000)
+    expect((await db.transactions.toArray())[0]?.description).toBe('Historical income')
+  })
+
+  it('rejects a confirmed starting-balance edit below allocated envelopes', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    await saveStartingBalance(db, 100)
+    const living = (await db.financialEnvelopes.toArray()).find(({ slug }) => slug === 'living')!
+    await createEnvelopeTransfer(db, { amountIdr: 80, date: '2026-12-10', fromEnvelopeId: null, toEnvelopeId: living.id })
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Manage' }))
+    const starting = screen.getByLabelText('Amount (IDR)')
+    await user.clear(starting)
+    await user.type(starting, '50')
+    await user.click(screen.getByRole('button', { name: 'Save starting balance' }))
+    const dialog = screen.getByRole('dialog', { name: 'Confirm historical starting balance change' })
+    expect(dialog).toHaveTextContent('will reject it')
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('lower than funds already allocated'))
+    expect((await db.userSettings.get('default'))?.startingBalanceIdr).toBe(100)
+    expect((await db.envelopeAllocations.count())).toBe(1)
+  })
+
+  it('confirms confirmed-income edits that create a shortfall and leaves the transaction untouched on cancel', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    await saveStartingBalance(db, 1_000)
+    const source = (await db.incomeSources.toArray())[0]!
+    const category = (await db.expenseCategories.toArray())[0]!
+    const income = await saveFinanceTransaction(db, { type: 'income', amountIdr: 500, date: '2026-12-10', monthKey: '2026-12', description: 'Confirmed support', notes: '', incomeStatus: 'confirmed', incomeSourceId: source.id, expenseCategoryId: null, sourceEnvelopeId: null, isOjolOperational: null, isReconciliation: false })
+    await saveFinanceTransaction(db, { type: 'expense', amountIdr: 1_600, date: '2026-12-10', monthKey: '2026-12', description: 'Large expense', notes: '', incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: null, isOjolOperational: false, isReconciliation: false })
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Transactions' }))
+    const row = screen.getByText('Confirmed support').closest('article')!
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
+    const amount = screen.getByLabelText('Amount (IDR)')
+    await user.clear(amount)
+    await user.type(amount, '400')
+    await user.selectOptions(screen.getByLabelText('Income status'), 'expected')
+    await user.click(screen.getByRole('button', { name: 'Save transaction' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Confirm Unallocated shortfall' })
+    expect(dialog).toHaveTextContent('Rp 600')
+    expect(await db.transactions.get(income.id)).toMatchObject({ amountIdr: 500, incomeStatus: 'confirmed' })
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(await db.transactions.get(income.id)).toMatchObject({ amountIdr: 500, incomeStatus: 'confirmed' })
+
+    const retryRow = screen.getByText('Confirmed support').closest('article')!
+    await user.click(within(retryRow).getByRole('button', { name: 'Edit' }))
+    const retryAmount = screen.getByLabelText('Amount (IDR)')
+    await user.clear(retryAmount)
+    await user.type(retryAmount, '400')
+    await user.selectOptions(screen.getByLabelText('Income status'), 'expected')
+    await user.click(screen.getByRole('button', { name: 'Save transaction' }))
+    dialog = await screen.findByRole('dialog', { name: 'Confirm Unallocated shortfall' })
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(db.transactions.get(income.id)).resolves.toMatchObject({ amountIdr: 400, incomeStatus: 'expected' }))
+  })
+
+  it('requires and honors confirmation before deleting confirmed income into a shortfall', async () => {
+    const user = userEvent.setup()
+    await db.open()
+    await saveStartingBalance(db, 1_000)
+    const source = (await db.incomeSources.toArray())[0]!
+    const category = (await db.expenseCategories.toArray())[0]!
+    const income = await saveFinanceTransaction(db, { type: 'income', amountIdr: 500, date: '2026-12-10', monthKey: '2026-12', description: 'Delete support', notes: '', incomeStatus: 'confirmed', incomeSourceId: source.id, expenseCategoryId: null, sourceEnvelopeId: null, isOjolOperational: null, isReconciliation: false })
+    await saveFinanceTransaction(db, { type: 'expense', amountIdr: 1_600, date: '2026-12-10', monthKey: '2026-12', description: 'Large expense', notes: '', incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: null, isOjolOperational: false, isReconciliation: false })
+    render(<FinancePage />)
+    await screen.findByRole('heading', { name: 'Finance', level: 2 })
+    await user.click(screen.getByRole('button', { name: 'Transactions' }))
+    const row = screen.getByText('Delete support').closest('article')!
+    await user.click(within(row).getByRole('button', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete transaction?' })).getByRole('button', { name: 'Confirm' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Confirm Unallocated shortfall' })
+    expect(dialog).toHaveTextContent('Rp 600')
+    expect(await db.transactions.get(income.id)).toBeTruthy()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(await db.transactions.get(income.id)).toBeTruthy()
+
+    const refreshedRow = screen.getByText('Delete support').closest('article')!
+    await user.click(within(refreshedRow).getByRole('button', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete transaction?' })).getByRole('button', { name: 'Confirm' }))
+    dialog = await screen.findByRole('dialog', { name: 'Confirm Unallocated shortfall' })
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(db.transactions.get(income.id)).resolves.toBeUndefined())
+  })
+
   it('formats integer Rupiah, separates expected income and allows an A1 shortfall', async () => {
     const user = userEvent.setup()
     await db.open()
@@ -15,7 +240,9 @@ describe('Finance UI', () => {
 
     await user.click(screen.getByRole('button', { name: 'Manage' }))
     const starting = screen.getByLabelText('Amount (IDR)')
+    await user.clear(starting)
     await user.type(starting, '1000000')
+    await user.tab()
     expect(starting).toHaveValue('1.000.000')
     await user.click(screen.getByRole('button', { name: 'Save starting balance' }))
     await waitFor(() => expect(screen.getByText('Starting balance updated.')).toBeInTheDocument())
@@ -24,6 +251,7 @@ describe('Finance UI', () => {
     await user.selectOptions(screen.getByLabelText('Transaction type'), 'income')
     const amount = screen.getByLabelText('Amount (IDR)')
     await user.type(amount, '150000')
+    await user.tab()
     expect(amount).toHaveValue('150.000')
     await user.type(screen.getByLabelText('Description'), 'Expected support')
     await user.selectOptions(screen.getByLabelText('Income status'), 'expected')

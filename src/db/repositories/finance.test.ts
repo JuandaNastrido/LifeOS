@@ -46,9 +46,60 @@ describe('financial repositories', () => {
     expect(shortfall.amountIdr).toBe(2_500)
     expect(await database.transactions.count()).toBe(2)
     await expect(saveFinanceTransaction(database, { ...draft('2026-12-10', { type: 'expense', amountIdr: 100_000, incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: living.id, isOjolOperational: false }), isReconciliation: false })).rejects.toThrow(/negative/)
-    await expect(deleteFinanceTransaction(database, income.id)).rejects.toThrow(/Unallocated negative/)
+    await expect(deleteFinanceTransaction(database, income.id)).rejects.toMatchObject({ resultingShortfallIdr: 1_500 })
     expect(await database.transactions.get(income.id)).toBeTruthy()
+    await deleteFinanceTransaction(database, income.id, 1_500)
+    expect(await database.transactions.get(income.id)).toBeUndefined()
     expect(settings?.startingBalanceIdr).toBe(0)
+  })
+
+  it('requires and revalidates confirmation before confirmed-income reductions, reversion, and deletion create a shortfall', async () => {
+    const database = await fresh()
+    const source = (await database.incomeSources.toArray())[0]!
+    const category = (await database.expenseCategories.toArray())[0]!
+    await saveStartingBalance(database, 1_000)
+    const income = await saveFinanceTransaction(database, { ...draft('2026-12-10', { amountIdr: 500, incomeSourceId: source.id }), isReconciliation: false })
+    const expense = await saveFinanceTransaction(database, { ...draft('2026-12-10', { type: 'expense', amountIdr: 1_600, incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: null, isOjolOperational: false }), isReconciliation: false })
+
+    const lower = { ...income, amountIdr: 400, updatedAt: income.updatedAt }
+    await expect(saveFinanceTransaction(database, lower, income.id)).rejects.toMatchObject({ resultingShortfallIdr: 200 })
+    expect(await database.transactions.get(income.id)).toMatchObject({ amountIdr: 500, incomeStatus: 'confirmed' })
+
+    const interveningExpense = await saveFinanceTransaction(database, { ...draft('2026-12-10', { type: 'expense', amountIdr: 25, incomeStatus: null, incomeSourceId: null, expenseCategoryId: category.id, sourceEnvelopeId: null, isOjolOperational: false }), isReconciliation: false })
+    // A stale preview must not authorize a different, current shortfall.
+    await expect(saveFinanceTransaction(database, lower, income.id, 200)).rejects.toMatchObject({ resultingShortfallIdr: 225 })
+    await saveFinanceTransaction(database, lower, income.id, 225)
+    expect(await database.transactions.get(income.id)).toMatchObject({ amountIdr: 400, incomeStatus: 'confirmed' })
+
+    const reverted = { ...lower, incomeStatus: 'expected' as const }
+    await expect(saveFinanceTransaction(database, reverted, income.id)).rejects.toMatchObject({ resultingShortfallIdr: 625 })
+    await saveFinanceTransaction(database, reverted, income.id, 625)
+    expect(await database.transactions.get(income.id)).toMatchObject({ incomeStatus: 'expected' })
+
+    const secondIncome = await saveFinanceTransaction(database, { ...draft('2026-12-11', { amountIdr: 250, incomeSourceId: source.id }), isReconciliation: false })
+    await expect(deleteFinanceTransaction(database, secondIncome.id)).rejects.toMatchObject({ resultingShortfallIdr: 625 })
+    expect(await database.transactions.get(secondIncome.id)).toBeTruthy()
+    await deleteFinanceTransaction(database, secondIncome.id, 625)
+    expect(await database.transactions.get(secondIncome.id)).toBeUndefined()
+
+    const [settings, transactions, envelopes, allocations] = await Promise.all([database.userSettings.get('default'), database.transactions.toArray(), database.financialEnvelopes.toArray(), database.envelopeAllocations.toArray()])
+    const final = calculateFinancialSnapshot({ startingBalanceIdr: settings!.startingBalanceIdr, transactions, envelopes, allocations })
+    expect(final.unallocatedBalanceIdr).toBe(-625)
+    expect(final.totalRecordedBalanceIdr).toBe(-625)
+    expect(Object.values(final.envelopeBalances).every((balance) => balance >= 0)).toBe(true)
+    expect(final.unallocatedBalanceIdr + Object.values(final.envelopeBalances).reduce((sum, balance) => sum + balance, 0)).toBe(final.totalRecordedBalanceIdr)
+    expect(await database.transactions.get(expense.id)).toBeTruthy()
+    expect(await database.transactions.get(interveningExpense.id)).toBeTruthy()
+  })
+
+  it('allows confirmed-income reductions that leave Unallocated non-negative without confirmation', async () => {
+    const database = await fresh()
+    const source = (await database.incomeSources.toArray())[0]!
+    await saveStartingBalance(database, 1_000)
+    const income = await saveFinanceTransaction(database, { ...draft('2026-12-10', { amountIdr: 500, incomeSourceId: source.id }), isReconciliation: false })
+    const updated = await saveFinanceTransaction(database, { ...income, amountIdr: 250 }, income.id)
+    expect(updated.amountIdr).toBe(250)
+    expect((await database.userSettings.get('default'))?.startingBalanceIdr).toBe(1_000)
   })
 
   it('creates a transfer above shortfall and preserves total balance and source envelope funds', async () => {
