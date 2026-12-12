@@ -9,7 +9,7 @@ import { applyTheme, readSidebarCollapsed, readThemePreference, writeSidebarColl
 
 const OverviewPage = lazy(() => import('./features/pages').then((module) => ({ default: module.OverviewPage })))
 const PlanningPage = lazy(() => import('./features/planning/PlanningPage').then((module) => ({ default: module.PlanningPage })))
-const FinancePage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="finance" /> })))
+const FinancePage = lazy(() => import('./features/finance/FinancePage').then((module) => ({ default: module.FinancePage })))
 const LearningPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="learning" /> })))
 const GoalsPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="goals" /> })))
 const FreedomPage = lazy(() => import('./features/pages').then((module) => ({ default: () => <module.PlaceholderPage module="freedom" /> })))

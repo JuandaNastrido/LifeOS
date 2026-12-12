@@ -3,6 +3,7 @@
 **Database Name:** `lifeos_db`  
 **Engine:** Browser IndexedDB via `Dexie.js`  
 **Initial Schema Version:** `1`  
+**Current Schema Version:** `2`
 **Primary Key Strategy:** UUID v4 (`string`) for all domain entities (enables conflict-free JSON backup/restore); singleton key `'default'` for `userSettings`.
 
 ---
@@ -199,6 +200,7 @@ export interface Task {
 export interface IncomeSource {
   id: string;
   name: string; // Default: KIP, Ojol, Other income
+  systemKey: 'kip' | 'ojol' | 'other_income' | null; // Stable identity; custom sources use null
   isDefault: boolean;
   isArchived: boolean;
   sortOrder: number;
@@ -206,7 +208,8 @@ export interface IncomeSource {
   updatedAt: string;
 }
 ```
-- **Dexie Indexes:** `'id, sortOrder, isArchived'`
+- **Dexie Indexes (v1):** `'id, sortOrder, isArchived'`
+- **Dexie Indexes (v2):** `'id, sortOrder, isArchived, &systemKey'`; custom sources use `null`, which Dexie does not index.
 
 #### `expenseCategories` (Entity: `ExpenseCategories`)
 ```ts
@@ -547,9 +550,11 @@ Initialized only when `userSettings` does not yet exist (with `displayName = ""`
 
 ### 6.1 Dexie Schema Versioning Rules
 
-1. **Additive-Only Evolution:** Existing `version(n)` definitions remain immutable in `src/db/database.ts`. Any future schema change adds `this.version(n + 1).stores({...}).upgrade(tx => ...)`.
+1. **Additive-Only Evolution:** Existing `version(n)` definitions remain immutable in `src/db/database.ts`. New schema changes add `this.version(n + 1).stores({...}).upgrade(tx => ...)`.
 2. **Zero Data Loss Guarantee:** Every `.upgrade(tx)` function transforms existing rows in place with safe defaults, preserving all user transactions, balances, tasks, sessions, and milestones.
-3. **Migration Testing Scope:** While `CURRENT_SCHEMA_VERSION === 1`, automated tests verify `version(1)` initialization, indexes, constraints, and `LifeOSBackupEnvelope` v1 persistence. Whenever a future `version(n + 1)` (`n >= 1`) is introduced, a dedicated `fake-indexeddb` upgrade test (`v(n) -> v(n+1)`) **must** be added verifying 100% record preservation.
+3. **Migration Testing Scope:** Automated tests verify v2 initialization and a populated `v1 -> v2` upgrade using `fake-indexeddb`, including preservation of every record and reference in all 17 stores, source-key assignment, and safe aborts for ambiguous default Ojol identity or duplicate canonical defaults.
+4. **v1 History (preserved):** The shipped v1 store definitions and indexes remain unchanged, including `incomeSources: 'id, sortOrder, isArchived'`.
+5. **Current v2 Change:** Dexie v2 declares all 17 stores again without dropping or renaming any store. Its only index change is unique `&systemKey` on `incomeSources`. The migration assigns `kip`, `ojol`, and `other_income` only to uniquely matching `isDefault` records by canonical v1 name. It preserves IDs, archive state, display names, transactions, and source references; custom sources are assigned `systemKey: null`. If the original default Ojol row cannot be identified uniquely, the migration aborts atomically with a descriptive error instead of guessing from a custom label.
 
 ### 6.2 Standardized JSON Backup Envelope & Recovery Protocol
 

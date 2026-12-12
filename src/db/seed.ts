@@ -17,7 +17,8 @@ export async function seedStructuralDefaults(database: LifeOSDatabase): Promise<
   const categoryNames = ['University', 'Internship', 'Final Project', 'IT Infrastructure Learning', 'English Learning', 'Japanese Learning', 'Personal', 'Other']
   const categories: TaskCategory[] = categoryNames.map((name, sortOrder) => ({ id: id(), name, colorToken: 'accent-primary', isDefault: true, isArchived: false, sortOrder, createdAt: now, updatedAt: now }))
   const incomeNames = ['KIP', 'Ojol', 'Other income']
-  const incomes: IncomeSource[] = incomeNames.map((name, sortOrder) => ({ id: id(), name, isDefault: true, isArchived: false, sortOrder, createdAt: now, updatedAt: now }))
+  const systemKeys: IncomeSource['systemKey'][] = ['kip', 'ojol', 'other_income']
+  const incomes: IncomeSource[] = incomeNames.map((name, sortOrder) => ({ id: id(), name, systemKey: systemKeys[sortOrder]!, isDefault: true, isArchived: false, sortOrder, createdAt: now, updatedAt: now }))
   const expenseNames = ['Food', 'Transportation', 'Fuel', 'Ojol operational expenses', 'Education', 'Internet', 'Personal needs', 'Other']
   const essentials = new Set(['Food', 'Transportation', 'Fuel', 'Ojol operational expenses', 'Education', 'Internet', 'Personal needs'])
   const expenses: ExpenseCategory[] = expenseNames.map((name, sortOrder) => ({ id: id(), name, isEssentialDefault: essentials.has(name), isDefault: true, isArchived: false, sortOrder, createdAt: now, updatedAt: now }))

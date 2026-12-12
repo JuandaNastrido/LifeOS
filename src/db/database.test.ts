@@ -21,6 +21,7 @@ describe('LifeOS Dexie v1 foundation', () => {
     expect(await database.userSettings.get('default')).toMatchObject({ dailyActiveStartMinutes: 300, dailyActiveEndMinutes: 1320, startingBalanceIdr: 0, onboardingCompleted: false, theme: 'light' })
     expect(await database.taskCategories.count()).toBe(8)
     expect(await database.incomeSources.count()).toBe(3)
+    expect((await database.incomeSources.toArray()).map(({ systemKey }) => systemKey).sort()).toEqual(['kip', 'ojol', 'other_income'])
     expect(await database.expenseCategories.count()).toBe(8)
     expect(await database.financialEnvelopes.count()).toBe(4)
     expect((await database.financialEnvelopes.toArray()).map(({ name }) => name).sort()).toEqual(['Emergency Fund', 'Freedom Fund', 'Learning Fund', 'Living Fund'])
@@ -31,7 +32,7 @@ describe('LifeOS Dexie v1 foundation', () => {
     const expectedIndexes: Record<string, string[]> = {
       userSettings: [], taskCategories: ['sortOrder', 'isArchived'], routines: ['categoryId', 'activityType', 'isActive'],
       tasks: ['status', 'categoryId', 'goalId', 'scheduledDate', 'deadlineDate', 'activityType', '[scheduledDate+status]', '&[routineId+occurrenceDate]'],
-      incomeSources: ['sortOrder', 'isArchived'], expenseCategories: ['sortOrder', 'isArchived'], financialEnvelopes: ['slug', 'sortOrder', 'isArchived'],
+      incomeSources: ['sortOrder', 'isArchived', '&systemKey'], expenseCategories: ['sortOrder', 'isArchived'], financialEnvelopes: ['slug', 'sortOrder', 'isArchived'],
       transactions: ['type', 'date', 'monthKey', 'incomeStatus', 'incomeSourceId', 'expenseCategoryId', 'sourceEnvelopeId', '[monthKey+type]', '[type+incomeStatus]'],
       envelopeAllocations: ['date', 'monthKey', 'fromEnvelopeId', 'toEnvelopeId'], budgets: ['monthKey', 'expenseCategoryId', '&[monthKey+expenseCategoryId]'],
       learningTracks: ['isActive', 'sortOrder'], learningTopics: ['trackId', 'parentTopicId', 'status', '[trackId+sortOrder]'],

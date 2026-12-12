@@ -13,8 +13,8 @@ export default defineConfig({
     clearMocks: true,
     coverage: {
       provider: 'v8',
-      include: ['src/domain/planning/**/*.ts'],
-      thresholds: { branches: 90 },
+      include: ['src/domain/planning/**/*.ts', 'src/domain/finance/**/*.ts'],
+      thresholds: { branches: 90, 'src/domain/finance/**/*.ts': { branches: 100 } },
     },
     exclude: ['e2e/**', 'node_modules/**', 'dist/**', '.git/**', 'coverage/**', 'playwright-report/**', 'test-results/**'],
   },

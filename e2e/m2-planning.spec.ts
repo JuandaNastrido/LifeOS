@@ -9,7 +9,7 @@ test('Planning CRUD, routine projection/materialization, all views, reload, and 
   await page.goto('/')
   await completeSetupIfNeeded(page)
   await page.locator('a[href="/planning"]:visible').first().click()
-  await expect(page.getByRole('heading', { name: 'Planning', exact: true })).toBeVisible()
+  await expect(page.getByRole('main').getByRole('heading', { name: 'Planning', exact: true })).toBeVisible()
   await expectNoOverflow(page)
 
   const dates = await page.evaluate(() => {
